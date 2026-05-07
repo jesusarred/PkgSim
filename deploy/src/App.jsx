@@ -1,4 +1,13 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+
+/* ── persistence ── */
+const LS_KEY = "pkgsim:v1";
+function loadLS() {
+  try { const r = localStorage.getItem(LS_KEY); return r ? JSON.parse(r) : null; } catch { return null; }
+}
+function saveLS(state) {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch {}
+}
 
 /* ── constants ── */
 const C = { bg:"#f8f9fc",card:"#fff",brd:"#e2e8f0",acc:"#0891b2",red:"#dc2626",warn:"#d97706",grn:"#059669",txt:"#1e293b",mut:"#64748b",dim:"#94a3b8",inp:"#f1f5f9",ib:"#cbd5e1",off:"#cbd5e1" };
@@ -83,20 +92,30 @@ function Toggle({ on, fn, color, sm }) {
 function Cell({ val, onSave, fmt, color, w: wd }) {
   const [ed, setEd] = useState(false);
   const [dr, setDr] = useState("");
+  const [flash, setFlash] = useState(false);
+  const cancelled = useRef(false);
   const display = fmt ? fmt(val) : String(val);
   if (ed) return (
     <input type="text" autoFocus value={dr}
       onChange={e => setDr(e.target.value)}
-      onBlur={() => { setEd(false); onSave(dr); }}
-      onKeyDown={e => e.key === "Enter" && e.target.blur()}
+      onFocus={e => e.target.select()}
+      onBlur={() => {
+        setEd(false);
+        if (cancelled.current) { cancelled.current = false; return; }
+        if (dr !== String(val)) { onSave(dr); setFlash(true); setTimeout(() => setFlash(false), 450); }
+      }}
+      onKeyDown={e => {
+        if (e.key === "Enter") e.target.blur();
+        else if (e.key === "Escape") { cancelled.current = true; e.target.blur(); }
+      }}
       style={{ width: wd || 70, padding: "2px 5px", fontSize: 11, fontFamily: "monospace", border: `2px solid ${color || C.acc}`, borderRadius: 3, textAlign: "right", outline: "none", background: "#fff" }}
     />
   );
   return (
     <div onClick={() => { setDr(String(val)); setEd(true); }}
-      style={{ padding: "2px 5px", borderRadius: 3, cursor: "pointer", fontWeight: 600, color: color || C.txt, minHeight: 20, display: "flex", alignItems: "center", justifyContent: "flex-end", background: "#f0f4ff", borderBottom: "1.5px dashed #c7d2fe", transition: "all .15s" }}
-      onMouseEnter={e => { e.currentTarget.style.background = "#dbeafe"; e.currentTarget.style.borderBottomColor = "#818cf8"; }}
-      onMouseLeave={e => { e.currentTarget.style.background = "#f0f4ff"; e.currentTarget.style.borderBottomColor = "#c7d2fe"; }}>
+      style={{ padding: "2px 5px", borderRadius: 3, cursor: "pointer", fontWeight: 600, color: color || C.txt, minHeight: 20, display: "flex", alignItems: "center", justifyContent: "flex-end", background: flash ? "#bbf7d0" : "#f0f4ff", borderBottom: flash ? "1.5px solid #16a34a" : "1.5px dashed #c7d2fe", transition: "all .35s" }}
+      onMouseEnter={e => { if (flash) return; e.currentTarget.style.background = "#dbeafe"; e.currentTarget.style.borderBottomColor = "#818cf8"; }}
+      onMouseLeave={e => { if (flash) return; e.currentTarget.style.background = "#f0f4ff"; e.currentTarget.style.borderBottomColor = "#c7d2fe"; }}>
       {display}
     </div>
   );
@@ -479,13 +498,26 @@ function RMDetailChart({ rm, ri, r, mob, skus, bom }) {
 
 /* ── MAIN ── */
 export default function App() {
-  const [skus, setSkus] = useState(mkSKUs);
-  const [rms, setRms] = useState(mkRMs);
-  const [bom, setBom] = useState(mkBOM);
-  const [pos, setPos] = useState(mkPOs);
+  const saved = typeof window !== "undefined" ? loadLS() : null;
+  const [skus, setSkus] = useState(() => saved?.skus ?? mkSKUs());
+  const [rms, setRms] = useState(() => saved?.rms ?? mkRMs());
+  const [bom, setBom] = useState(() => saved?.bom ?? mkBOM());
+  const [pos, setPos] = useState(() => saved?.pos ?? mkPOs());
   const [tab, setTab] = useState("rampup");
-  const [mob, setMob] = useState(false);
-  const [simView, setSimView] = useState("individual");
+  const [mobOverride, setMobOverride] = useState(saved?.mobOverride ?? null);
+  const [autoMob, setAutoMob] = useState(() => typeof window !== "undefined" && window.innerWidth < 720);
+  const mob = mobOverride !== null ? mobOverride : autoMob;
+  const [simView, setSimView] = useState(saved?.simView ?? "individual");
+
+  useEffect(() => {
+    const onResize = () => setAutoMob(window.innerWidth < 720);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    saveLS({ skus, rms, bom, pos, mobOverride, simView });
+  }, [skus, rms, bom, pos, mobOverride, simView]);
 
   const uRM = useCallback((i, f, v) => {
     if (f === "u") {
@@ -512,7 +544,12 @@ export default function App() {
   const totSO = actR.reduce((s, r) => s + r.so, 0);
   const risk = actR.filter(r => r.so > 0).length;
 
-  const TABS = [["rampup", "📊 Ramp-Up"], ["bom", "📋 BOM"], ["po", "📦 Purchase Orders"], ["sim", "📈 Simulation"]];
+  const TABS = [
+    ["rampup", "📊 Ramp-Up", "📊", "Ramp-Up"],
+    ["bom", "📋 BOM", "📋", "BOM"],
+    ["po", "📦 Purchase Orders", "📦", "POs"],
+    ["sim", "📈 Simulation", "📈", "Sim"],
+  ];
 
   return (
     <div style={{ minHeight: "100vh", background: C.bg, color: C.txt, fontFamily: "'Segoe UI',system-ui,sans-serif", padding: mob ? 6 : 14 }}>
@@ -526,9 +563,21 @@ export default function App() {
       `}</style>
 
       <div style={{ textAlign: "center", marginBottom: mob ? 8 : 14 }}>
-        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4 }}>
-          <button onClick={() => setMob(m => !m)} style={{ padding: "4px 10px", fontSize: 10, fontFamily: "monospace", fontWeight: 700, background: mob ? C.acc : C.inp, color: mob ? "#fff" : C.mut, border: `1px solid ${mob ? C.acc : C.brd}`, borderRadius: 5, cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}>
-            {mob ? "📱 Mobile" : "🖥 Desktop"}
+        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4, gap: 4, alignItems: "center" }}>
+          <button onClick={() => { if (window.confirm("Reset all data to defaults? Your edits will be lost.")) { localStorage.removeItem(LS_KEY); setSkus(mkSKUs()); setRms(mkRMs()); setBom(mkBOM()); setPos(mkPOs()); } }}
+            title="Reset all data to defaults"
+            style={{ padding: "4px 10px", fontSize: 10, fontFamily: "monospace", fontWeight: 700, background: C.inp, color: C.mut, border: `1px solid ${C.brd}`, borderRadius: 5, cursor: "pointer" }}>
+            ↺ Reset
+          </button>
+          {mobOverride !== null && (
+            <button onClick={() => setMobOverride(null)} title="Reset to auto-detect"
+              style={{ padding: "4px 8px", fontSize: 10, fontFamily: "monospace", fontWeight: 700, background: C.inp, color: C.mut, border: `1px solid ${C.brd}`, borderRadius: 5, cursor: "pointer" }}>
+              auto
+            </button>
+          )}
+          <button onClick={() => setMobOverride(!mob)} title={mobOverride === null ? "Auto-detected — click to override" : "Manual override"}
+            style={{ padding: "4px 10px", fontSize: 10, fontFamily: "monospace", fontWeight: 700, background: mob ? C.acc : C.inp, color: mob ? "#fff" : C.mut, border: `1px solid ${mob ? C.acc : C.brd}`, borderRadius: 5, cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}>
+            {mob ? "📱 Mobile" : "🖥 Desktop"}{mobOverride === null && <span style={{ opacity: 0.6, fontSize: 8 }}>(auto)</span>}
           </button>
         </div>
         {!mob && <div style={{ fontSize: 9, letterSpacing: 4, color: C.dim, textTransform: "uppercase", fontFamily: "monospace" }}>Production Ramp-Up & Material Planning</div>}
@@ -537,7 +586,20 @@ export default function App() {
       </div>
 
       <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
-        {TABS.map(([k, l]) => <button key={k} onClick={() => setTab(k)} style={{ padding: mob ? "6px 10px" : "8px 16px", borderRadius: "8px 8px 0 0", border: `1px solid ${C.brd}`, borderBottom: tab === k ? "2px solid #0891b2" : `1px solid ${C.brd}`, background: tab === k ? C.card : C.bg, color: tab === k ? C.acc : C.mut, fontWeight: 700, fontSize: mob ? 10 : 11, fontFamily: "monospace", cursor: "pointer" }}>{mob ? l.split(" ")[0] + " " + l.split(" ").slice(1).join("").substring(0, 6) : l}</button>)}
+        {TABS.map(([k, full, emoji, short]) => {
+          const showBadge = k === "sim" && risk > 0;
+          return (
+            <button key={k} onClick={() => setTab(k)}
+              style={{ position: "relative", padding: mob ? "6px 10px" : "8px 16px", borderRadius: "8px 8px 0 0", border: `1px solid ${C.brd}`, borderBottom: tab === k ? "2px solid #0891b2" : `1px solid ${C.brd}`, background: tab === k ? C.card : C.bg, color: tab === k ? C.acc : C.mut, fontWeight: 700, fontSize: mob ? 10 : 11, fontFamily: "monospace", cursor: "pointer" }}>
+              {mob ? `${emoji} ${short}` : full}
+              {showBadge && (
+                <span style={{ position: "absolute", top: -4, right: -4, minWidth: 16, height: 16, padding: "0 4px", borderRadius: 8, background: C.red, color: "#fff", fontSize: 9, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", boxShadow: "0 1px 3px rgba(220,38,38,.4)", animation: "pulse 2s infinite" }}>
+                  {risk}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       <div style={{ background: C.card, border: `1px solid ${C.brd}`, borderRadius: "0 8px 8px 8px", padding: mob ? 8 : 16, boxShadow: "0 1px 3px rgba(0,0,0,.04)" }}>
@@ -647,6 +709,14 @@ export default function App() {
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                       <span style={{ color: C.mut }}>Initial Stock</span>
                       <Cell val={rm.stock} fmt={fN} color={col} w={90} onSave={d => { const n = parseFloat(d.replace(/,/g, "")); uRM(idx, "stock", isNaN(n) ? 0 : Math.max(0, n)); }} />
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 8 }}>
+                      <span style={{ color: C.mut }} title="Lead Time (weeks) — used to compute reorder point">Lead Time</span>
+                      <Cell val={rm.lt} fmt={x => x + " wk"} color={C.mut} w={60} onSave={d => { const n = parseFloat(d); uRM(idx, "lt", isNaN(n) ? 1 : Math.max(1, Math.round(n))); }} />
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 8 }}>
+                      <span style={{ color: C.mut }} title="Safety Factor — multiplier applied to reorder point">Safety Factor</span>
+                      <Cell val={rm.sf} fmt={x => "×" + x} color={C.mut} w={60} onSave={d => { const n = parseFloat(d.replace("×", "")); uRM(idx, "sf", isNaN(n) ? 1 : Math.max(0, n)); }} />
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                       <span style={{ color: C.mut }}>Final Inventory</span>
